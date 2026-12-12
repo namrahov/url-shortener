@@ -1,0 +1,43 @@
+# Local infrastructure for the url-shortener app.
+# Usage (from the project root):
+#   docker compose -f docker/docker-compose.yml up -d
+# The first start takes ~1 minute: Cassandra boots, then cassandra-init creates the keyspaces and tables.
+name: url-shortener
+
+services:
+  cassandra:
+    image: cassandra:5.0.9
+    container_name: url-shortener-cassandra
+    ports:
+      - "9042:9042"
+    environment:
+      CASSANDRA_CLUSTER_NAME: url-shortener
+      # Default snitch puts the node into "datacenter1"; the app's local-datacenter must match.
+      # A small heap is enough for a single dev node (default sizing would take a quarter of the host RAM).
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 200M
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD", "cqlsh", "-e", "DESCRIBE KEYSPACES"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 40s
+    restart: unless-stopped
+
+  # One-shot: applies cassandra/schema/*.cql to both keyspaces, then exits. All statements are IF NOT EXISTS,
+  # so it is safe to run on every "up".
+  cassandra-init:
+    image: cassandra:5.0.9
+    container_name: url-shortener-cassandra-init
+    depends_on:
+      cassandra:
+        condition: service_healthy
+    volumes:
+      - ./cassandra:/cassandra:ro
+    entrypoint: ["bash", "/cassandra/init.sh"]
+    restart: "no"
+
+volumes:
+  cassandra-data:

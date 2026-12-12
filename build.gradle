@@ -17,14 +17,16 @@ repositories {
     mavenCentral()
 }
 
-// Only the web basics for now. Storage, caches and Kafka are added step by step as the design is implemented.
+// Caches (Caffeine, Redis) and Kafka are added step by step as the design is implemented.
 dependencies {
     implementation platform('org.springframework.boot:spring-boot-dependencies:4.1.3')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-data-cassandra'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
@@ -35,4 +37,18 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
+}
+
+// Unit tests need no infrastructure; *IT classes need the Cassandra from docker/docker-compose.yml.
+tasks.named('test') {
+    exclude '**/*IT.class'
+}
+
+tasks.register('integrationTest', Test) {
+    description = 'Runs integration tests against the url_shortener_test Cassandra keyspace.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include '**/*IT.class'
+    shouldRunAfter tasks.named('test')
 }
