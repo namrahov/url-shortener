@@ -14,17 +14,25 @@ import java.time.Instant;
  * be created a moment later (a custom alias someone checked before claiming it).
  *
  * @param expiresAt null = never expires
+ * @param version   the row's version; a negative entry for a code that never existed has 0, one for a deleted link
+ *                  has the deletion's version. Redis keeps the higher version when two writers race.
  */
-public record CachedUrl(String longUrl, Instant expiresAt) {
+public record CachedUrl(String longUrl, Instant expiresAt, long version) {
 
-    private static final CachedUrl MISSING = new CachedUrl(null, null);
+    private static final CachedUrl MISSING = new CachedUrl(null, null, 0);
 
     public static CachedUrl of(UrlEntity url) {
-        return new CachedUrl(url.longUrl(), url.expiresAt());
+        return new CachedUrl(url.longUrl(), url.expiresAt(), url.versionOrZero());
     }
 
+    /** Not found in Cassandra. */
     public static CachedUrl missing() {
         return MISSING;
+    }
+
+    /** Deleted on purpose: a negative entry that outranks every copy read before the deletion. */
+    public static CachedUrl deleted(long version) {
+        return new CachedUrl(null, null, version);
     }
 
     @JsonIgnore // not a JSON property
