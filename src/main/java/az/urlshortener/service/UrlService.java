@@ -1,12 +1,26 @@
 package az.urlshortener.service;
 
+import az.urlshortener.config.UrlShortenerProperties;
+import az.urlshortener.entity.UrlByUserEntity;
 import az.urlshortener.entity.UrlEntity;
+import az.urlshortener.exception.AliasAlreadyTakenException;
+import az.urlshortener.exception.InvalidRequestException;
+import az.urlshortener.exception.WorkerIdUnavailableException;
 import az.urlshortener.repository.UrlRepository;
 import az.urlshortener.util.Base62;
 import az.urlshortener.util.SnowflakeIdGenerator;
 
+import java.nio.ByteBuffer;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
 
 /**
@@ -17,26 +31,106 @@ import org.springframework.stereotype.Service;
 @Service
 public class UrlService {
 
+    private static final Logger log = LoggerFactory.getLogger(UrlService.class);
+
+    /** Cassandra's maximum TTL. */
+    static final Duration MAX_TTL = Duration.ofSeconds(630_720_000); // 20 years
+    static final Duration MIN_TTL = Duration.ofMinutes(1);
+
     private final UrlRepository urlRepository;
     private final SnowflakeIdGenerator idGenerator;
     private final LongUrlValidator longUrlValidator;
+    private final CustomAliasValidator aliasValidator;
+    private final boolean generatedCodeLwt;
+    private final Clock clock;
 
-    public UrlService(UrlRepository urlRepository, SnowflakeIdGenerator idGenerator, LongUrlValidator longUrlValidator) {
+    @Autowired
+    public UrlService(UrlRepository urlRepository, SnowflakeIdGenerator idGenerator, LongUrlValidator longUrlValidator,
+                      CustomAliasValidator aliasValidator, UrlShortenerProperties properties) {
+        this(urlRepository, idGenerator, longUrlValidator, aliasValidator, properties.generatedCodeLwt(),
+                Clock.systemUTC());
+    }
+
+    UrlService(UrlRepository urlRepository, SnowflakeIdGenerator idGenerator, LongUrlValidator longUrlValidator,
+               CustomAliasValidator aliasValidator, boolean generatedCodeLwt, Clock clock) {
         this.urlRepository = urlRepository;
         this.idGenerator = idGenerator;
         this.longUrlValidator = longUrlValidator;
+        this.aliasValidator = aliasValidator;
+        this.generatedCodeLwt = generatedCodeLwt;
+        this.clock = clock;
     }
 
-    public UrlEntity create(String rawLongUrl) {
+    /**
+     * @param customAlias null = generate a code
+     * @param expiresAt   null = never expires
+     * @param userId      null = anonymous; otherwise the link also goes into urls_by_user
+     */
+    public UrlEntity create(String rawLongUrl, String customAlias, Instant expiresAt, UUID userId) {
         String longUrl = longUrlValidator.validate(rawLongUrl);
+        // Cassandra timestamps have millisecond precision: truncate, so the response matches what is stored.
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+        Duration ttl = ttlUntil(expiresAt, now);
 
-        // Unique id -> Base62. The code is unique because the id is; no lookup-before-insert, no retry loop.
-        long id = idGenerator.nextId();
-        String shortCode = Base62.encode(id);
-        Instant createdAt = Instant.ofEpochMilli(SnowflakeIdGenerator.timestampOf(id));
+        UrlEntity url = customAlias != null
+                ? createWithAlias(customAlias, longUrl, now, expiresAt, userId, ttl)
+                : createWithGeneratedCode(longUrl, expiresAt, userId, ttl);
 
-        // Plain INSERT (an upsert in Cassandra). Protecting against a duplicated worker id with
-        // INSERT ... IF NOT EXISTS (LWT) is a later step; it costs a Paxos round on every write.
-        return urlRepository.insert(new UrlEntity(shortCode, longUrl, createdAt, null, null));
+        if (userId != null) {
+            // Second table, second write: Cassandra has no cross-partition transaction (and an LWT cannot join a
+            // multi-partition batch). If this fails the link works but is missing from the user's list.
+            urlRepository.insertByUser(UrlByUserEntity.of(url), ttl);
+        }
+        return url;
+    }
+
+    public Slice<UrlByUserEntity> listByUser(UUID userId, int limit, ByteBuffer pagingState) {
+        return urlRepository.findByUser(userId, limit, pagingState);
+    }
+
+    private UrlEntity createWithAlias(String alias, String longUrl, Instant now, Instant expiresAt, UUID userId,
+                                      Duration ttl) {
+        aliasValidator.validate(alias);
+        UrlEntity url = new UrlEntity(alias, longUrl, now, expiresAt, userId);
+        // Two users may ask for the same alias at the same moment: "read, then insert if missing" would let both win.
+        // IF NOT EXISTS makes check-and-insert one atomic step on the replicas.
+        if (!urlRepository.insert(url, true, ttl)) {
+            throw new AliasAlreadyTakenException(alias);
+        }
+        return url;
+    }
+
+    private UrlEntity createWithGeneratedCode(String longUrl, Instant expiresAt, UUID userId, Duration ttl) {
+        // Unique id -> Base62. The code is unique because the id is; no lookup-before-insert.
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            long id = idGenerator.nextId();
+            String shortCode = Base62.encode(id);
+            Instant createdAt = Instant.ofEpochMilli(SnowflakeIdGenerator.timestampOf(id));
+            UrlEntity url = new UrlEntity(shortCode, longUrl, createdAt, expiresAt, userId);
+
+            if (urlRepository.insert(url, generatedCodeLwt, ttl)) {
+                return url;
+            }
+            // Only reachable with generated-code-lwt: the generator produced an existing code, which means two
+            // instances shared a worker id. The LWT stopped the overwrite; a fresh id normally differs.
+            log.error("Generated short code {} already exists (worker id {}): worker id collision?",
+                    shortCode, SnowflakeIdGenerator.workerIdOf(id));
+        }
+        throw new WorkerIdUnavailableException("Generated short codes collide; worker id is shared with another instance");
+    }
+
+    private static Duration ttlUntil(Instant expiresAt, Instant now) {
+        if (expiresAt == null) {
+            return null;
+        }
+        Duration ttl = Duration.between(now, expiresAt);
+        if (ttl.compareTo(MIN_TTL) < 0) {
+            throw new InvalidRequestException("expiresAt must be at least " + MIN_TTL.toMinutes() + " minute in the future");
+        }
+        if (ttl.compareTo(MAX_TTL) > 0) {
+            throw new InvalidRequestException("expiresAt must be at most 20 years in the future");
+        }
+        // Round up to whole seconds (CQL TTL unit), so the row never disappears before expiresAt.
+        return Duration.ofSeconds(ttl.getSeconds() + (ttl.getNano() > 0 ? 1 : 0));
     }
 }

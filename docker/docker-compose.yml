@@ -39,5 +39,24 @@ services:
     entrypoint: ["bash", "/cassandra/init.sh"]
     restart: "no"
 
+  redis:
+    image: redis:7.4.2
+    container_name: url-shortener-redis
+    # Host port 6381: 6379 may be a locally installed Redis, 6380 is the twitter project's.
+    ports:
+      - "6381:6379"
+    # AOF: Snowflake worker leases and their timestamp bounds survive a Redis restart. Losing the bounds would let a
+    # new owner of a worker id reuse timestamps the previous owner already issued.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
 volumes:
   cassandra-data:
+  redis-data:

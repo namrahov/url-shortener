@@ -16,6 +16,14 @@ spring:
       # latest acknowledged write (2 + 2 > 3 at RF=3). On the single dev node (RF=1) this is simply 1.
       consistency: local_quorum
       timeout: 2s
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6381}
+      # Redis answers in well under a millisecond. Without these, a dead Redis makes every call wait the Lettuce
+      # default (60 s).
+      timeout: 200ms
+      connect-timeout: 200ms
 
 server:
   # 8081, not 8080: the twitter app may run on 8080 at the same time.
@@ -24,8 +32,13 @@ server:
 url-shortener:
   base-url: ${URL_SHORTENER_BASE_URL:http://localhost:8081}
   snowflake:
-    # Must be unique per running instance (0..1023). Safe assignment across pods is a later step.
-    worker-id: ${SNOWFLAKE_WORKER_ID:0}
+    # Each instance leases a free worker id (0..1023) from Redis at startup and renews it in the background.
+    lease-ttl: 30s
+    renew-interval: 10s
+    lease-key-prefix: ${SNOWFLAKE_LEASE_KEY_PREFIX:snowflake:worker:}
+  # Generated codes are unique by construction (leased worker id + timestamp fencing), so they are written with a
+  # plain INSERT. true = also guard them with IF NOT EXISTS (custom aliases always are).
+  generated-code-lwt: ${GENERATED_CODE_LWT:false}
 
 management:
   endpoints:
