@@ -16,7 +16,7 @@ class UrlExpiryTest {
 
     @Test
     void permanentLinkLivesForTheLocalTtl() {
-        assertThat(expiry.expireAfterCreate("a", new CachedUrl("https://x.com", null), 0))
+        assertThat(expiry.expireAfterCreate("a", new CachedUrl("https://x.com", null, 1), 0))
                 .isEqualTo(Duration.ofSeconds(60).toNanos());
     }
 
@@ -28,14 +28,14 @@ class UrlExpiryTest {
     @Test
     void linkExpiringSoonerEndsTheEntryAtItsExpiry() {
         long nanos = expiry.expireAfterCreate("a",
-                new CachedUrl("https://x.com", Instant.now().plusSeconds(10)), 0);
+                new CachedUrl("https://x.com", Instant.now().plusSeconds(10), 1), 0);
 
         assertThat(nanos).isBetween(Duration.ofSeconds(9).toNanos(), Duration.ofSeconds(10).toNanos());
     }
 
     @Test
     void alreadyExpiredLinkIsDroppedAtOnce() {
-        assertThat(expiry.expireAfterCreate("a", new CachedUrl("https://x.com", Instant.now().minusSeconds(1)), 0))
+        assertThat(expiry.expireAfterCreate("a", new CachedUrl("https://x.com", Instant.now().minusSeconds(1), 1), 0))
                 .isZero();
     }
 }

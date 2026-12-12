@@ -2,6 +2,7 @@ package az.urlshortener.controller;
 
 import az.urlshortener.config.UrlShortenerProperties;
 import az.urlshortener.dto.request.CreateUrlRequest;
+import az.urlshortener.dto.request.UpdateUrlRequest;
 import az.urlshortener.dto.response.CreateUrlResponse;
 import az.urlshortener.dto.response.CursorPage;
 import az.urlshortener.dto.response.UrlSummary;
@@ -15,13 +16,18 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import org.springframework.data.cassandra.core.query.CassandraPageRequest;
 import org.springframework.data.domain.Slice;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
@@ -69,6 +75,25 @@ public class UrlController {
                         u.createdAt(), u.expiresAt()))
                 .toList();
         return new CursorPage<>(items, slice.hasNext() ? encodeCursor(slice) : null);
+    }
+
+    /**
+     * Points the link to a new target; the creator only (403 otherwise, also for anonymous links).
+     * 404 unknown/expired, 409 if changed concurrently. Every instance redirects to the new target right after.
+     */
+    @PatchMapping("/{shortCode}")
+    public UrlSummary update(@RequestHeader(USER_HEADER) UUID userId, @PathVariable String shortCode,
+                             @Valid @RequestBody UpdateUrlRequest request) {
+        UrlEntity url = urlService.updateLongUrl(shortCode, userId, request.longUrl());
+        return new UrlSummary(url.shortCode(), properties.shortUrl(url.shortCode()), url.longUrl(), url.createdAt(),
+                url.expiresAt());
+    }
+
+    /** Creator only; same status codes as {@link #update}. The short link answers 404 right after. */
+    @DeleteMapping("/{shortCode}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@RequestHeader(USER_HEADER) UUID userId, @PathVariable String shortCode) {
+        urlService.delete(shortCode, userId);
     }
 
     /** The cursor is Cassandra's paging state, made URL-safe. */

@@ -1,10 +1,14 @@
 package az.urlshortener.service;
 
 import az.urlshortener.config.UrlShortenerProperties;
+import az.urlshortener.dto.cache.CachedUrl;
 import az.urlshortener.entity.UrlByUserEntity;
 import az.urlshortener.entity.UrlEntity;
 import az.urlshortener.exception.AliasAlreadyTakenException;
+import az.urlshortener.exception.ConcurrentUrlChangeException;
 import az.urlshortener.exception.InvalidRequestException;
+import az.urlshortener.exception.NotUrlOwnerException;
+import az.urlshortener.exception.UrlNotFoundException;
 import az.urlshortener.exception.WorkerIdUnavailableException;
 import az.urlshortener.repository.UrlRepository;
 import az.urlshortener.util.Base62;
@@ -81,8 +85,7 @@ public class UrlService {
                 : createWithGeneratedCode(longUrl, expiresAt, userId, ttl);
 
         // Someone may have requested this code before it existed (typical for a custom alias), leaving a cached 404.
-        // A cache read racing with this create can still put that 404 back; the short negative TTL bounds it.
-        redirectService.evict(url.shortCode());
+        redirectService.onCreated(url.shortCode(), CachedUrl.of(url));
 
         if (userId != null) {
             // Second table, second write: Cassandra has no cross-partition transaction (and an LWT cannot join a
@@ -96,10 +99,61 @@ public class UrlService {
         return urlRepository.findByUser(userId, limit, pagingState);
     }
 
+    /**
+     * Points an existing link to a new target. Order: Cassandra first (durable), caches after
+     * ({@link RedirectService#onUpdated}); a change is never visible in a cache before it is stored.
+     *
+     * @throws UrlNotFoundException          unknown or expired code
+     * @throws NotUrlOwnerException          not the link's creator (or an anonymous link)
+     * @throws ConcurrentUrlChangeException  changed by someone else since we read it
+     */
+    public UrlEntity updateLongUrl(String shortCode, UUID userId, String rawLongUrl) {
+        String longUrl = longUrlValidator.validate(rawLongUrl);
+        Instant now = clock.instant();
+        UrlEntity current = findOwned(shortCode, userId, now);
+
+        long newVersion = UrlEntity.nextVersion(current.versionOrZero(), now);
+        // The remaining lifetime: the new cells must expire together with the rest of the row.
+        Duration ttl = current.expiresAt() == null ? null : roundUpToSeconds(Duration.between(now, current.expiresAt()));
+
+        if (!urlRepository.updateLongUrl(shortCode, longUrl, newVersion, current.version(), ttl)) {
+            throw new ConcurrentUrlChangeException(shortCode);
+        }
+        UrlEntity updated = new UrlEntity(shortCode, longUrl, current.createdAt(), current.expiresAt(),
+                current.userId(), newVersion);
+
+        urlRepository.updateLongUrlByUser(userId, current.createdAt(), shortCode, longUrl, ttl);
+        redirectService.onUpdated(shortCode, CachedUrl.of(updated));
+        return updated;
+    }
+
+    /** Same checks and order as {@link #updateLongUrl}. */
+    public void delete(String shortCode, UUID userId) {
+        Instant now = clock.instant();
+        UrlEntity current = findOwned(shortCode, userId, now);
+
+        if (!urlRepository.deleteIfVersion(shortCode, current.version())) {
+            throw new ConcurrentUrlChangeException(shortCode);
+        }
+        urlRepository.deleteByUser(userId, current.createdAt(), shortCode);
+        redirectService.onDeleted(shortCode, UrlEntity.nextVersion(current.versionOrZero(), now));
+    }
+
+    /** Read at LOCAL_QUORUM, straight from Cassandra: changes are decided on the source of truth, never a cache. */
+    private UrlEntity findOwned(String shortCode, UUID userId, Instant now) {
+        UrlEntity current = urlRepository.findByShortCode(shortCode)
+                .filter(url -> url.expiresAt() == null || now.isBefore(url.expiresAt()))
+                .orElseThrow(() -> new UrlNotFoundException(shortCode));
+        if (current.userId() == null || !current.userId().equals(userId)) {
+            throw new NotUrlOwnerException(shortCode);
+        }
+        return current;
+    }
+
     private UrlEntity createWithAlias(String alias, String longUrl, Instant now, Instant expiresAt, UUID userId,
                                       Duration ttl) {
         aliasValidator.validate(alias);
-        UrlEntity url = new UrlEntity(alias, longUrl, now, expiresAt, userId);
+        UrlEntity url = new UrlEntity(alias, longUrl, now, expiresAt, userId, now.toEpochMilli());
         // Two users may ask for the same alias at the same moment: "read, then insert if missing" would let both win.
         // IF NOT EXISTS makes check-and-insert one atomic step on the replicas.
         if (!urlRepository.insert(url, true, ttl)) {
@@ -114,7 +168,7 @@ public class UrlService {
             long id = idGenerator.nextId();
             String shortCode = Base62.encode(id);
             Instant createdAt = Instant.ofEpochMilli(SnowflakeIdGenerator.timestampOf(id));
-            UrlEntity url = new UrlEntity(shortCode, longUrl, createdAt, expiresAt, userId);
+            UrlEntity url = new UrlEntity(shortCode, longUrl, createdAt, expiresAt, userId, createdAt.toEpochMilli());
 
             if (urlRepository.insert(url, generatedCodeLwt, ttl)) {
                 return url;
@@ -138,7 +192,11 @@ public class UrlService {
         if (ttl.compareTo(MAX_TTL) > 0) {
             throw new InvalidRequestException("expiresAt must be at most 20 years in the future");
         }
-        // Round up to whole seconds (CQL TTL unit), so the row never disappears before expiresAt.
+        return roundUpToSeconds(ttl);
+    }
+
+    /** CQL TTLs are whole seconds; rounding up means a row never disappears before its expiresAt. */
+    private static Duration roundUpToSeconds(Duration ttl) {
         return Duration.ofSeconds(ttl.getSeconds() + (ttl.getNano() > 0 ? 1 : 0));
     }
 }

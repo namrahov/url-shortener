@@ -134,7 +134,7 @@ class RedirectIT {
         codes.add(code);
         // Written without a TTL so the row is still there: only the expires_at check can stop it.
         urlRepository.insert(new UrlEntity(code, "https://example.com/old", Instant.now().minusSeconds(3600),
-                Instant.now().minusSeconds(1), null), false, null);
+                Instant.now().minusSeconds(1), null, 1L), false, null);
 
         mockMvc.perform(get("/" + code)).andExpect(status().isNotFound());
     }

@@ -5,6 +5,7 @@ import az.urlshortener.entity.UrlEntity;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -66,6 +67,59 @@ public class UrlRepository {
         return cassandra.slice(query, UrlByUserEntity.class);
     }
 
+    /**
+     * {@code UPDATE urls [USING TTL n] SET long_url = ?, version = ? WHERE short_code = ? IF version = ?}
+     *
+     * <p>Optimistic locking with an LWT: the write applies only if nobody changed the row since we read it. Two
+     * concurrent edits both read version 5; the first one moves it to 6, the second one's {@code IF version = 5} fails.
+     *
+     * <p>{@code USING TTL}: an UPDATE writes new cells, and new cells get only the TTL given here. Without it, on an
+     * expiring link {@code long_url} would live forever while the other columns expire — a half-deleted row.
+     *
+     * @param expectedVersion null for rows older than the version column ({@code IF version = null} matches them)
+     * @param ttl             remaining lifetime of the link; null = never expires
+     * @return false if the version no longer matched (or the row is gone)
+     */
+    public boolean updateLongUrl(String shortCode, String longUrl, long newVersion, Long expectedVersion,
+                                 Duration ttl) {
+        if (ttl == null) {
+            return cassandra.getCqlOperations().execute(
+                    "UPDATE urls SET long_url = ?, version = ? WHERE short_code = ? IF version = ?",
+                    longUrl, newVersion, shortCode, expectedVersion);
+        }
+        return cassandra.getCqlOperations().execute(
+                "UPDATE urls USING TTL ? SET long_url = ?, version = ? WHERE short_code = ? IF version = ?",
+                (int) ttl.toSeconds(), longUrl, newVersion, shortCode, expectedVersion);
+    }
+
+    /** Keeps the copy in {@code urls_by_user} in line after {@link #updateLongUrl}. */
+    public void updateLongUrlByUser(UUID userId, Instant createdAt, String shortCode, String longUrl, Duration ttl) {
+        String where = " SET long_url = ? WHERE user_id = ? AND created_at = ? AND short_code = ?";
+        if (ttl == null) {
+            cassandra.getCqlOperations().execute("UPDATE urls_by_user" + where, longUrl, userId, createdAt, shortCode);
+        } else {
+            cassandra.getCqlOperations().execute("UPDATE urls_by_user USING TTL ?" + where,
+                    (int) ttl.toSeconds(), longUrl, userId, createdAt, shortCode);
+        }
+    }
+
+    /**
+     * {@code DELETE FROM urls WHERE short_code = ? IF version = ?}: not if the link was changed after we read it.
+     *
+     * @return false if the version no longer matched (or the row is gone)
+     */
+    public boolean deleteIfVersion(String shortCode, Long expectedVersion) {
+        return cassandra.getCqlOperations().execute(
+                "DELETE FROM urls WHERE short_code = ? IF version = ?", shortCode, expectedVersion);
+    }
+
+    public void deleteByUser(UUID userId, Instant createdAt, String shortCode) {
+        cassandra.getCqlOperations().execute(
+                "DELETE FROM urls_by_user WHERE user_id = ? AND created_at = ? AND short_code = ?",
+                userId, createdAt, shortCode);
+    }
+
+    /** Unconditional delete (tests, cleanup). */
     public void deleteByShortCode(String shortCode) {
         cassandra.deleteById(shortCode, UrlEntity.class);
     }
