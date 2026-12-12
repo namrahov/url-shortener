@@ -139,6 +139,14 @@ public class UrlService {
         redirectService.onDeleted(shortCode, UrlEntity.nextVersion(current.versionOrZero(), now));
     }
 
+    /**
+     * @throws UrlNotFoundException unknown or expired code
+     * @throws NotUrlOwnerException not the link's creator (or an anonymous link)
+     */
+    public UrlEntity getOwned(String shortCode, UUID userId) {
+        return findOwned(shortCode, userId, clock.instant());
+    }
+
     /** Read at LOCAL_QUORUM, straight from Cassandra: changes are decided on the source of truth, never a cache. */
     private UrlEntity findOwned(String shortCode, UUID userId, Instant now) {
         UrlEntity current = urlRepository.findByShortCode(shortCode)

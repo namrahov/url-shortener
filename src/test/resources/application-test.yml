@@ -1,8 +1,17 @@
 spring:
   cassandra:
     keyspace-name: url_shortener_test
+  kafka:
+    consumer:
+      group-id: url-shortener-analytics-test
 
 url-shortener:
   snowflake:
     # Separate worker-id namespace: tests do not take leases from an app running at the same time.
     lease-key-prefix: "test:snowflake:worker:"
+  analytics:
+    # Own topic and group: test clicks never reach the dev database, an app running meanwhile never eats test clicks.
+    topic: url-clicks-test
+    topic-partitions: 2
+  clickhouse:
+    database: analytics_test

@@ -4,11 +4,13 @@ import az.urlshortener.config.UrlShortenerProperties;
 import az.urlshortener.dto.request.CreateUrlRequest;
 import az.urlshortener.dto.request.UpdateUrlRequest;
 import az.urlshortener.dto.response.CreateUrlResponse;
+import az.urlshortener.dto.response.ClickStatsResponse;
 import az.urlshortener.dto.response.CursorPage;
 import az.urlshortener.dto.response.UrlSummary;
 import az.urlshortener.entity.UrlByUserEntity;
 import az.urlshortener.entity.UrlEntity;
 import az.urlshortener.exception.InvalidRequestException;
+import az.urlshortener.service.ClickStatsService;
 import az.urlshortener.service.UrlService;
 
 import jakarta.validation.Valid;
@@ -46,10 +48,13 @@ public class UrlController {
     static final String USER_HEADER = "X-User-Id";
 
     private final UrlService urlService;
+    private final ClickStatsService clickStatsService;
     private final UrlShortenerProperties properties;
 
-    public UrlController(UrlService urlService, UrlShortenerProperties properties) {
+    public UrlController(UrlService urlService, ClickStatsService clickStatsService,
+                         UrlShortenerProperties properties) {
         this.urlService = urlService;
+        this.clickStatsService = clickStatsService;
         this.properties = properties;
     }
 
@@ -87,6 +92,13 @@ public class UrlController {
         UrlEntity url = urlService.updateLongUrl(shortCode, userId, request.longUrl());
         return new UrlSummary(url.shortCode(), properties.shortUrl(url.shortCode()), url.longUrl(), url.createdAt(),
                 url.expiresAt());
+    }
+
+    /** Click statistics from ClickHouse; creator only (403 otherwise), 404 unknown/expired. */
+    @GetMapping("/{shortCode}/stats")
+    public ClickStatsResponse stats(@RequestHeader(USER_HEADER) UUID userId, @PathVariable String shortCode,
+                                    @RequestParam(defaultValue = "30") @Min(1) @Max(365) int days) {
+        return clickStatsService.stats(shortCode, userId, days);
     }
 
     /** Creator only; same status codes as {@link #update}. The short link answers 404 right after. */
