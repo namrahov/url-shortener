@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: url-shortener
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  # 8081, not 8080: the twitter app may run on 8080 at the same time.
+  port: ${SERVER_PORT:8081}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
