@@ -24,6 +24,32 @@ spring:
       # default (60 s).
       timeout: 200ms
       connect-timeout: 200ms
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9094}
+    producer:
+      # Batch and compress: ~11.6K clicks/s on average, each a small JSON. Waiting up to 20 ms fills bigger batches.
+      batch-size: 64KB
+      compression-type: lz4
+      properties:
+        linger.ms: 20
+        # send() blocks while there is no partition metadata (broker unreachable). Only the background sender thread
+        # calls send(), never a redirect, so a few seconds are fine.
+        max.block.ms: 2000
+        # A broker outage shorter than this loses nothing: records wait in the producer buffer and are retried.
+        delivery.timeout.ms: 120000
+    consumer:
+      group-id: ${ANALYTICS_CONSUMER_GROUP:url-shortener-analytics}
+      auto-offset-reset: earliest
+      # Offsets are committed by the listener container after a batch was written to ClickHouse, never on a timer.
+      enable-auto-commit: false
+      # "5K / 1 s": a poll returns up to 5000 events; the broker waits up to 1 s for 512 KB (~3500 events) to gather.
+      max-poll-records: 5000
+      fetch-min-size: 512KB
+      fetch-max-wait: 1s
+    listener:
+      type: batch
+      # Commit a batch's offsets only after the listener returned without an exception.
+      ack-mode: batch
 
 server:
   # 8081, not 8080: the twitter app may run on 8080 at the same time.
@@ -46,12 +72,24 @@ url-shortener:
   # Generated codes are unique by construction (leased worker id + timestamp fencing), so they are written with a
   # plain INSERT. true = also guard them with IF NOT EXISTS (custom aliases always are).
   generated-code-lwt: ${GENERATED_CODE_LWT:false}
+  # Click analytics. See AnalyticsProperties.
+  analytics:
+    topic: ${ANALYTICS_TOPIC:url-clicks}
+    topic-partitions: 6
+    buffer-capacity: 100000
+    consumer-enabled: ${ANALYTICS_CONSUMER_ENABLED:true}
+  clickhouse:
+    url: ${CLICKHOUSE_URL:http://localhost:8124}
+    database: ${CLICKHOUSE_DATABASE:analytics}
+    user: ${CLICKHOUSE_USER:default}
+    password: ${CLICKHOUSE_PASSWORD:}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # metrics: url.clicks.published / url.clicks.dropped / url.clicks.buffered
+        include: health,info,metrics
   endpoint:
     health:
       show-details: never
