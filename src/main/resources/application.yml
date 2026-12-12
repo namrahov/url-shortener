@@ -36,6 +36,13 @@ url-shortener:
     lease-ttl: 30s
     renew-interval: 10s
     lease-key-prefix: ${SNOWFLAKE_LEASE_KEY_PREFIX:snowflake:worker:}
+  # Redirect cache: Caffeine (L1, per instance) -> Redis (L2, shared) -> Cassandra. See CacheProperties.
+  cache:
+    local-ttl: 60s
+    local-negative-ttl: 5s
+    local-max-size: 100000
+    redis-ttl: 24h
+    redis-negative-ttl: 30s
   # Generated codes are unique by construction (leased worker id + timestamp fencing), so they are written with a
   # plain INSERT. true = also guard them with IF NOT EXISTS (custom aliases always are).
   generated-code-lwt: ${GENERATED_CODE_LWT:false}
@@ -48,3 +55,8 @@ management:
   endpoint:
     health:
       show-details: never
+  health:
+    redis:
+      # Redis is a cache here: redirects keep working without it (from Cassandra). If it counted towards health, a
+      # Redis outage would mark every instance DOWN and an orchestrator would restart or drain all of them.
+      enabled: false
