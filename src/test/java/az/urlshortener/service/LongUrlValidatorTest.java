@@ -4,6 +4,7 @@ import az.urlshortener.config.UrlShortenerProperties;
 import az.urlshortener.exception.InvalidLongUrlException;
 
 import java.net.URI;
+import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,7 +16,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class LongUrlValidatorTest {
 
     private final LongUrlValidator validator = new LongUrlValidator(new UrlShortenerProperties(
-            URI.create("https://short.ly"), new UrlShortenerProperties.Snowflake(0)));
+            URI.create("https://short.ly"),
+            new UrlShortenerProperties.Snowflake(Duration.ofSeconds(30), Duration.ofSeconds(10), "k:"), false));
 
     @ParameterizedTest
     @ValueSource(strings = {

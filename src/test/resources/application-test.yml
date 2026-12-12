@@ -1,3 +1,8 @@
 spring:
   cassandra:
     keyspace-name: url_shortener_test
+
+url-shortener:
+  snowflake:
+    # Separate worker-id namespace: tests do not take leases from an app running at the same time.
+    lease-key-prefix: "test:snowflake:worker:"
