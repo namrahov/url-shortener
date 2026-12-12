@@ -90,6 +90,7 @@ class RedirectIT {
     @Test
     void firstRedirectFillsRedisAndLaterOnesAreServedFromCache() throws Exception {
         String code = create("{\"longUrl\": \"https://example.com/cached\"}");
+        redis.delete("url:" + code); // the create's short-lived fence entry: start from a cold cache
 
         mockMvc.perform(get("/" + code)).andExpect(status().isFound());
         assertThat(redis.opsForValue().get("url:" + code)).contains("https://example.com/cached");
