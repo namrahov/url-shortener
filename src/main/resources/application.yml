@@ -4,10 +4,28 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  cassandra:
+    contact-points: ${CASSANDRA_CONTACT_POINTS:localhost:9042}
+    # The driver only routes to nodes of this datacenter (others are for failover); must match the node's DC name.
+    local-datacenter: ${CASSANDRA_LOCAL_DC:datacenter1}
+    keyspace-name: ${CASSANDRA_KEYSPACE:url_shortener}
+    # Keyspace and tables are created by docker/cassandra/init.sh, never by the app.
+    schema-action: none
+    request:
+      # Majority of the replicas in the local DC. With writes and reads both at LOCAL_QUORUM, a read always sees the
+      # latest acknowledged write (2 + 2 > 3 at RF=3). On the single dev node (RF=1) this is simply 1.
+      consistency: local_quorum
+      timeout: 2s
 
 server:
   # 8081, not 8080: the twitter app may run on 8080 at the same time.
   port: ${SERVER_PORT:8081}
+
+url-shortener:
+  base-url: ${URL_SHORTENER_BASE_URL:http://localhost:8081}
+  snowflake:
+    # Must be unique per running instance (0..1023). Safe assignment across pods is a later step.
+    worker-id: ${SNOWFLAKE_WORKER_ID:0}
 
 management:
   endpoints:
