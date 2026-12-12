@@ -41,22 +41,26 @@ public class UrlService {
     private final SnowflakeIdGenerator idGenerator;
     private final LongUrlValidator longUrlValidator;
     private final CustomAliasValidator aliasValidator;
+    private final RedirectService redirectService;
     private final boolean generatedCodeLwt;
     private final Clock clock;
 
     @Autowired
     public UrlService(UrlRepository urlRepository, SnowflakeIdGenerator idGenerator, LongUrlValidator longUrlValidator,
-                      CustomAliasValidator aliasValidator, UrlShortenerProperties properties) {
-        this(urlRepository, idGenerator, longUrlValidator, aliasValidator, properties.generatedCodeLwt(),
-                Clock.systemUTC());
+                      CustomAliasValidator aliasValidator, RedirectService redirectService,
+                      UrlShortenerProperties properties) {
+        this(urlRepository, idGenerator, longUrlValidator, aliasValidator, redirectService,
+                properties.generatedCodeLwt(), Clock.systemUTC());
     }
 
     UrlService(UrlRepository urlRepository, SnowflakeIdGenerator idGenerator, LongUrlValidator longUrlValidator,
-               CustomAliasValidator aliasValidator, boolean generatedCodeLwt, Clock clock) {
+               CustomAliasValidator aliasValidator, RedirectService redirectService, boolean generatedCodeLwt,
+               Clock clock) {
         this.urlRepository = urlRepository;
         this.idGenerator = idGenerator;
         this.longUrlValidator = longUrlValidator;
         this.aliasValidator = aliasValidator;
+        this.redirectService = redirectService;
         this.generatedCodeLwt = generatedCodeLwt;
         this.clock = clock;
     }
@@ -75,6 +79,10 @@ public class UrlService {
         UrlEntity url = customAlias != null
                 ? createWithAlias(customAlias, longUrl, now, expiresAt, userId, ttl)
                 : createWithGeneratedCode(longUrl, expiresAt, userId, ttl);
+
+        // Someone may have requested this code before it existed (typical for a custom alias), leaving a cached 404.
+        // A cache read racing with this create can still put that 404 back; the short negative TTL bounds it.
+        redirectService.evict(url.shortCode());
 
         if (userId != null) {
             // Second table, second write: Cassandra has no cross-partition transaction (and an LWT cannot join a

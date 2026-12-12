@@ -17,15 +17,19 @@ repositories {
     mavenCentral()
 }
 
-// Caches (Caffeine) and Kafka are added step by step as the design is implemented.
+// Kafka is added when click analytics is implemented.
 dependencies {
     implementation platform('org.springframework.boot:spring-boot-dependencies:4.1.3')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.springframework.boot:spring-boot-starter-data-cassandra'
-    // Snowflake worker id leases now; the L2 redirect cache later.
+    // Snowflake worker id leases and the L2 redirect cache.
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    // L1 redirect cache, in each instance's memory.
+    implementation 'com.github.ben-manes.caffeine:caffeine'
+    // Keeps a dead Redis from costing a timeout on every redirect.
+    implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
