@@ -94,11 +94,15 @@ public class UrlController {
                 url.expiresAt());
     }
 
-    /** Click statistics from ClickHouse; creator only (403 otherwise), 404 unknown/expired. */
+    /**
+     * Click statistics from ClickHouse; creator only (403 otherwise), 404 unknown/expired. By default from the daily
+     * summary (fast); {@code exact=true} counts the raw clicks with redelivered duplicates removed.
+     */
     @GetMapping("/{shortCode}/stats")
     public ClickStatsResponse stats(@RequestHeader(USER_HEADER) UUID userId, @PathVariable String shortCode,
-                                    @RequestParam(defaultValue = "30") @Min(1) @Max(365) int days) {
-        return clickStatsService.stats(shortCode, userId, days);
+                                    @RequestParam(defaultValue = "30") @Min(1) @Max(365) int days,
+                                    @RequestParam(defaultValue = "false") boolean exact) {
+        return clickStatsService.stats(shortCode, userId, days, exact);
     }
 
     /** Creator only; same status codes as {@link #update}. The short link answers 404 right after. */

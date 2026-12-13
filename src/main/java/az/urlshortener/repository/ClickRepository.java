@@ -81,18 +81,25 @@ public class ClickRepository {
     }
 
     /**
-     * Clicks of one link in the last {@code days} days, grouped by {@code dimension}.
+     * Clicks of one link on the last {@code days} days (today included, UTC), grouped by {@code dimension}.
      *
-     * <p>FINAL merges duplicate rows (redelivered events) at query time, so counts are exact even before the
-     * background merge has removed them. It costs extra work, but only within one link's range of the sorting key.
+     * <ul>
+     *   <li>{@link Source#SUMMARY}: {@code clicks_daily}, filled by the materialized view — a few rows per day, fast
+     *       for any range. May overcount after a redelivered batch.</li>
+     *   <li>{@link Source#EXACT}: {@code clicks FINAL} — FINAL merges duplicate rows (redelivered events) at query
+     *       time, so counts are exact even before the background merge removed them. Reads every click of the
+     *       link in the range.</li>
+     * </ul>
      *
-     * @param dimension one of {@code toDate(clicked_at)}, {@code country}, {@code device} (fixed strings, not input)
      * @return key -> clicks, largest first (by day: oldest day first)
      */
-    public Map<String, Long> countBy(String shortCode, int days, Dimension dimension) {
-        String sql = "SELECT toString(" + dimension.expression + ") AS k, count() AS c FROM clicks FINAL"
-                + " WHERE short_code = {code:String} AND clicked_at >= now64(3) - toIntervalDay({days:UInt32})"
-                + " GROUP BY k ORDER BY " + dimension.orderBy + " FORMAT JSON";
+    public Map<String, Long> countBy(String shortCode, int days, Dimension dimension, Source source) {
+        String sql = switch (source) {
+            case SUMMARY -> "SELECT toString(" + dimension.summaryColumn + ") AS k, sum(clicks) AS c FROM clicks_daily"
+                    + " WHERE short_code = {code:String} AND day > today() - {days:UInt32}";
+            case EXACT -> "SELECT toString(" + dimension.rawExpression + ") AS k, count() AS c FROM clicks FINAL"
+                    + " WHERE short_code = {code:String} AND toDate(clicked_at) > today() - {days:UInt32}";
+        } + " GROUP BY k ORDER BY " + dimension.orderBy + " FORMAT JSON";
         String response = http.post()
                 .uri(b -> base(b).queryParam("param_code", shortCode)
                         .queryParam("param_days", days)
@@ -126,16 +133,22 @@ public class ClickRepository {
         return builder.path("/").queryParam("database", database);
     }
 
-    public enum Dimension {
-        DAY("toDate(clicked_at)", "k ASC"),
-        COUNTRY("country", "c DESC, k ASC"),
-        DEVICE("device", "c DESC, k ASC");
+    /** Where counts come from: see {@link #countBy}. */
+    public enum Source { SUMMARY, EXACT }
 
-        private final String expression;
+    /** Fixed SQL fragments, never user input. */
+    public enum Dimension {
+        DAY("toDate(clicked_at)", "day", "k ASC"),
+        COUNTRY("country", "country", "c DESC, k ASC"),
+        DEVICE("device", "device", "c DESC, k ASC");
+
+        private final String rawExpression;
+        private final String summaryColumn;
         private final String orderBy;
 
-        Dimension(String expression, String orderBy) {
-            this.expression = expression;
+        Dimension(String rawExpression, String summaryColumn, String orderBy) {
+            this.rawExpression = rawExpression;
+            this.summaryColumn = summaryColumn;
             this.orderBy = orderBy;
         }
     }

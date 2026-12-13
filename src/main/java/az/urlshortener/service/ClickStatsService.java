@@ -3,6 +3,7 @@ package az.urlshortener.service;
 import az.urlshortener.dto.response.ClickStatsResponse;
 import az.urlshortener.repository.ClickRepository;
 import az.urlshortener.repository.ClickRepository.Dimension;
+import az.urlshortener.repository.ClickRepository.Source;
 
 import java.util.Map;
 import java.util.UUID;
@@ -25,12 +26,17 @@ public class ClickStatsService {
         this.clickRepository = clickRepository;
     }
 
-    public ClickStatsResponse stats(String shortCode, UUID userId, int days) {
+    /**
+     * @param exact false: from the daily summary (fast; a redelivered batch may be counted twice);
+     *              true: from the raw clicks with duplicates removed (exact; reads every click in the range)
+     */
+    public ClickStatsResponse stats(String shortCode, UUID userId, int days, boolean exact) {
         urlService.getOwned(shortCode, userId); // 404 / 403
-        Map<String, Long> byDay = clickRepository.countBy(shortCode, days, Dimension.DAY);
+        Source source = exact ? Source.EXACT : Source.SUMMARY;
+        Map<String, Long> byDay = clickRepository.countBy(shortCode, days, Dimension.DAY, source);
         long total = byDay.values().stream().mapToLong(Long::longValue).sum();
-        return new ClickStatsResponse(shortCode, days, total, byDay,
-                clickRepository.countBy(shortCode, days, Dimension.COUNTRY),
-                clickRepository.countBy(shortCode, days, Dimension.DEVICE));
+        return new ClickStatsResponse(shortCode, days, exact, total, byDay,
+                clickRepository.countBy(shortCode, days, Dimension.COUNTRY, source),
+                clickRepository.countBy(shortCode, days, Dimension.DEVICE, source));
     }
 }
