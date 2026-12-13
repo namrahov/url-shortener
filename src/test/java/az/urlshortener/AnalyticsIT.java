@@ -98,8 +98,28 @@ class AnalyticsIT {
         clickRepository.insertBatch(batch);
 
         assertThat(clickRepository.eventIds(code)).hasSize(4); // both copies are on disk until a merge
-        String stats = statsOf(code);
-        assertThat((Integer) JsonPath.read(stats, "$.totalClicks")).isEqualTo(2); // FINAL: counted once
+        // Exact: clicks FINAL counts each event once.
+        assertThat((Integer) JsonPath.read(statsOf(code, true), "$.totalClicks")).isEqualTo(2);
+        // Summary: the materialized view saw both inserts — the accepted, documented overcount.
+        assertThat((Integer) JsonPath.read(statsOf(code, false), "$.totalClicks")).isEqualTo(4);
+    }
+
+    @Test
+    void summaryAndExactAgreeWithoutRedelivery() throws Exception {
+        String code = create();
+        for (int i = 0; i < 3; i++) {
+            click(code, IPHONE, "AZ");
+        }
+        click(code, WINDOWS, "TR");
+
+        String summary = awaitStats(code, 4);
+        String exact = statsOf(code, true);
+
+        assertThat((Boolean) JsonPath.read(summary, "$.exact")).isFalse();
+        assertThat((Boolean) JsonPath.read(exact, "$.exact")).isTrue();
+        for (String field : List.of("$.totalClicks", "$.byDay", "$.byCountry", "$.byDevice")) {
+            assertThat((Object) JsonPath.read(summary, field)).as(field).isEqualTo(JsonPath.read(exact, field));
+        }
     }
 
     @Test
@@ -133,7 +153,12 @@ class AnalyticsIT {
     }
 
     private String statsOf(String code) throws Exception {
-        return mockMvc.perform(get("/api/v1/urls/" + code + "/stats").header("X-User-Id", owner))
+        return statsOf(code, false);
+    }
+
+    private String statsOf(String code, boolean exact) throws Exception {
+        return mockMvc.perform(get("/api/v1/urls/" + code + "/stats").header("X-User-Id", owner)
+                        .param("exact", String.valueOf(exact)))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
     }
